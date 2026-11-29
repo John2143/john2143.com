@@ -2,8 +2,10 @@ import { serverLog } from "../logger.js";
 
 import { Readable } from "node:stream";
 import fs from "node:fs/promises";
-import { startdb, query, whoami, juushErrorCatch, randomStr, getFilename, setModifier } from "./util.js";
+import { startdb, query, whoami, juushErrorCatch, randomStr, getFilename } from "./util.js";
 import { guessFileExtension } from "./filetype.js";
+import { kickSearchSync, repairSearchIndex, searchEnabled, searchUploads, SearchUnavailable } from "./search.js";
+import { isSearchable, parseSearchParams, withSearchTouch, type IndexedDoc, type SearchKind } from "./searchQuery.js";
 import { startDeleteWorkflow, startUploadWorkflow } from "./temporal/client.js";
 
 import { createCompatRes, flushCompatRes, createCompatReqx } from "./compat.js";
@@ -225,6 +227,64 @@ export async function handleMyKey(c: Context) {
     }
 }
 
+// /juush/search and /juush/search/suggest (logged-in users only)
+export const handleSearch = (c: Context) => searchRequest(c, "search");
+export const handleSuggest = (c: Context) => searchRequest(c, "suggest");
+
+async function searchRequest(c: Context, kind: SearchKind) {
+    const { requireUser } = await import("../auth/middleware.js");
+    const user = await requireUser(createCompatReqx(c));
+    if (!user) return c.json({ error: "Not authenticated" }, 401);
+    c.header("Cache-Control", "no-store");
+    const unavailable = () => c.json({ error: "Search is unavailable" }, 503);
+    if (!searchEnabled()) return unavailable();
+
+    const p = parseSearchParams({ q: c.req.query("q"), owner: c.req.query("owner"), page: c.req.query("page"), mode: c.req.query("mode") }, kind);
+    if ("error" in p) return c.json(p, 400);
+
+    let hits: Awaited<ReturnType<typeof searchUploads>>;
+    try {
+        hits = await searchUploads(p);
+    } catch (e) {
+        if (!(e instanceof SearchUnavailable)) throw e;
+        serverLog(`Search unavailable: ${e.message}`);
+        return unavailable();
+    }
+
+    // The index may lag MongoDB: return only rows that are searchable now, and repair the rest.
+    const found: (IndexedDoc & Record<string, unknown>)[] = await query.index.find({ _id: { $in: hits.ids } }, {
+        projection: { filename: 1, mimetype: 1, downloads: 1, uploaddate: 1, modifiers: 1, preview: 1, cdn: 1, thumb: 1, artifacts: 1, keyid: 1 },
+    }).toArray();
+    const byId = new Map(found.map(d => [d._id, d]));
+    const docs: typeof found = [], staleIds: string[] = [], missingIds: string[] = [];
+    for (const id of hits.ids) {
+        const doc = byId.get(id);
+        if (!doc) missingIds.push(id);
+        else if (!isSearchable(doc)) staleIds.push(id);
+        else docs.push(doc);
+    }
+    if (staleIds.length > 0 || missingIds.length > 0) void repairSearchIndex(staleIds, missingIds);
+
+    const ownerIds = [...new Set(docs.map(d => d.keyid).filter((k): k is number => k != null))];
+    const owners: { juush_user_id: number; display_name?: string }[] = ownerIds.length === 0 ? [] : await query.users.find(
+        { juush_user_id: { $in: ownerIds } },
+        { projection: { juush_user_id: 1, display_name: 1 } },
+    ).toArray();
+    const names = new Map(owners.map(u => [u.juush_user_id, u.display_name ?? null]));
+    const ownerOf = (d: IndexedDoc) => ({ id: d.keyid ?? null, name: d.keyid != null ? names.get(d.keyid) ?? null : null });
+
+    if (kind === "suggest") {
+        return c.json({
+            mode: p.mode, q: p.q,
+            suggestions: docs.map(d => ({ _id: d._id, filename: d.filename, mimetype: d.mimetype, owner: ownerOf(d), matched: hits.matched[d._id] ?? [] })),
+        });
+    }
+    return c.json({
+        mode: p.mode, q: p.q, page: p.page, hasMore: hits.hasMore,
+        results: docs.map(({ keyid, ...d }) => ({ ...galleryEntry(d), owner: ownerOf({ ...d, keyid }), matched: hits.matched[d._id] ?? [] })),
+    });
+}
+
 export async function handleUserSetting(c: Context) {
     const _id = Number(c.req.param("id"));
 
@@ -305,8 +365,9 @@ export async function handleUploadAction(c: Context, action: "delete" | "rename"
         if (doc.mimetype !== "deleted") {
             await query.index.updateOne(
                 { _id: doc._id, mimetype: { $ne: "deleted" } },
-                { $set: { mimetype: "deleted", deletedAt: new Date(), deletedBy: user._id } },
+                withSearchTouch({ $set: { mimetype: "deleted", deletedAt: new Date(), deletedBy: user._id } }),
             );
+            kickSearchSync();
         }
         // This pod's cached copy; the pruner sweeps the other pods.
         await fs.unlink(getFilename(doc._id)).catch(() => {});
@@ -317,7 +378,10 @@ export async function handleUploadAction(c: Context, action: "delete" | "rename"
     if (doc.mimetype === "deleted") return c.text("This file has been deleted.", 410);
 
     if (action === "hide" || action === "unhide") {
-        await setModifier(doc._id, "hidden", action === "hide" ? true : undefined);
+        await query.index.updateOne({ _id: doc._id }, withSearchTouch(action === "hide"
+            ? { $set: { "modifiers.hidden": true } }
+            : { $unset: { "modifiers.hidden": 1 } }));
+        kickSearchSync();
         return c.text(action === "hide" ? "hidden" : "unhidden");
     }
 
@@ -327,7 +391,8 @@ export async function handleUploadAction(c: Context, action: "delete" | "rename"
     // A new name without an extension keeps the old one.
     const oldExt = guessFileExtension(doc.filename);
     const filename = !guessFileExtension(name) && oldExt ? `${name}.${oldExt}` : name;
-    await query.index.updateOne({ _id: doc._id }, { $set: { filename } });
+    await query.index.updateOne({ _id: doc._id }, withSearchTouch({ $set: { filename } }));
+    kickSearchSync();
     return c.text(filename);
 }
 

@@ -251,14 +251,6 @@ export const getFilename = id => "./juushFiles/" + id;
 // Mongo `artifacts.*` values are "<bucket>/<key>".
 export const artifactKey = (p: string): string => p.slice(p.indexOf("/") + 1);
 
-export const setModifier = async (uploadID, modifier, value) => {
-    const isUnset = value === undefined;
-    await query.index.updateOne({_id: uploadID}, {
-        [isUnset ? "$unset" : "$set"]: {
-            ["modifiers." + modifier]: isUnset ? 1 : value,
-        }
-    });
-};
 // Lazy-load requireUser to avoid repeated dynamic imports
 // (circular: middleware.ts imports query from here)
 let _requireUserFn: any = null;
