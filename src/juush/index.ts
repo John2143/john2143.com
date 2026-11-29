@@ -106,6 +106,7 @@ export async function handleUploads(c: Context) {
     const userid = Number(c.req.param("userid"));
     const page = Number(c.req.param("page") || 0);
     const perPage = 25;
+    if (!Number.isSafeInteger(userid) || !Number.isSafeInteger(page) || page < 0) return c.text("Bad request", 400);
 
     const queryObj: any = { keyid: userid };
 
@@ -124,20 +125,25 @@ export async function handleUploads(c: Context) {
         projection: { filename: 1, mimetype: 1, downloads: 1, uploaddate: 1, modifiers: 1, preview: 1, cdn: 1, thumb: 1, artifacts: 1 },
     }).sort({ uploaddate: -1 }).skip(page * perPage).limit(perPage).toArray();
 
-    // Only the flags the gallery needs leave the server; the CDN URLs and the
-    // artifacts storage keys (bucket/key) stay internal. For a video the CDN copy
-    // is the web MP4 whenever a remux succeeded; if ffmpeg could not remux it is
-    // the original, which the same link still serves.
-    return c.json(results.map(({ cdn, thumb, artifacts, ...rest }) => ({
+    return c.json(results.map(galleryEntry));
+}
+
+// Only the flags the gallery needs leave the server; the CDN URLs and the
+// artifacts storage keys (bucket/key) stay internal. For a video the CDN copy
+// is the web MP4 whenever a remux succeeded; if ffmpeg could not remux it is
+// the original, which the same link still serves.
+function galleryEntry({ cdn, thumb, artifacts, ...rest }: any) {
+    return {
         ...rest,
         hasWeb: rest.mimetype !== "deleted" && Boolean(artifacts?.faststart || (cdn && String(rest.mimetype || "").startsWith("video/"))),
         hasThumb: rest.mimetype !== "deleted" && Boolean(thumb || artifacts?.thumbnail),
-    })));
+    };
 }
 
 // /juush/userinfo/:id
 export async function handleUserInfo(c: Context) {
     const _id = Number(c.req.param("id"));
+    if (!Number.isSafeInteger(_id)) return c.json({ error: `User ${c.req.param("id")} not found` }, 404);
 
     try {
         const projection: any = { display_name: 1, autohide: 1, customURL: 1 };
@@ -153,7 +159,7 @@ export async function handleUserInfo(c: Context) {
         const user = await query.users.findOne({ juush_user_id: _id }, { projection });
 
         if (!user) {
-            return c.json({ error: `User ${_id} not found` });
+            return c.json({ error: `User ${_id} not found` }, 404);
         }
 
         const stats = await query.index.aggregate([])
@@ -185,6 +191,8 @@ export async function handleDelUser(c: Context) {
     if (!isUserAdmin) {
         return c.text("You cannot delete users", 401);
     }
+    const rejected = crossOriginRejection(c);
+    if (rejected) return rejected;
 
     const _id = Number(c.req.param("id"));
     const result = await query.users.deleteOne({ juush_user_id: _id });
@@ -224,6 +232,8 @@ export async function handleUserSetting(c: Context) {
     if (!userlist.includes(_id)) {
         return c.text("You cannot change settings for this user", 403);
     }
+    const rejected = crossOriginRejection(c);
+    if (rejected) return rejected;
 
     const setting = c.req.param("setting");
     const value = c.req.param("value");
@@ -270,6 +280,11 @@ async function authorizeUploadMutation(c: Context): Promise<{ doc: MutableUpload
     const isOwner = user.juush_user_id != null && user.juush_user_id === doc.keyid;
     if (!isOwner && user.is_admin !== true) return c.text("Forbidden", 403);
 
+    return crossOriginRejection(c) || { doc, user };
+}
+
+// Cookie-authenticated mutations must come from this origin; Bearer tokens cannot be sent cross-site.
+function crossOriginRejection(c: Context): Response | null {
     if (!(c.req.header("authorization") || "").startsWith("Bearer ")) {
         let sameOrigin = false;
         try {
@@ -278,7 +293,7 @@ async function authorizeUploadMutation(c: Context): Promise<{ doc: MutableUpload
         } catch { /* unparseable Origin */ }
         if (!sameOrigin) return c.text("Cross-origin request rejected", 403);
     }
-    return { doc, user };
+    return null;
 }
 
 export async function handleUploadAction(c: Context, action: "delete" | "rename" | "hide" | "unhide") {
