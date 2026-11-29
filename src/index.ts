@@ -172,9 +172,9 @@ if (serverConst.dbstring) {
     juushAPI.get("/users", async (c) => requireDb(c) || juush.handleUsers(c));
     juushAPI.get("/uploads/:userid/:page?", async (c) => requireDb(c) || juush.handleUploads(c));
     juushAPI.get("/userinfo/:id", async (c) => requireDb(c) || juush.handleUserInfo(c));
-    juushAPI.get("/deluser/:id", async (c) => requireDb(c) || juush.handleDelUser(c));
+    juushAPI.post("/deluser/:id", async (c) => requireDb(c) || juush.handleDelUser(c));
     juushAPI.get("/isadmin", async (c) => requireDb(c) || juush.handleIsAdmin(c));
-    juushAPI.get("/usersetting/:id/:setting/:value", async (c) => requireDb(c) || juush.handleUserSetting(c));
+    juushAPI.post("/usersetting/:id/:setting/:value", async (c) => requireDb(c) || juush.handleUserSetting(c));
     juushAPI.get("/mykey", async (c) => requireDb(c) || juush.handleMyKey(c));
     // Admin merge panel routes
     juushAPI.get("/merge/search", async (c) => {

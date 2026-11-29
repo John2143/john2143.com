@@ -6,6 +6,7 @@
  * pruner (prune.ts) evicts only files with that flag.
  */
 import { serverLog } from "../logger.js";
+import { createCompatReqx } from "./compat.js";
 import * as serverConst from "../const.js";
 
 import { MongoClient } from "mongodb";
@@ -176,6 +177,7 @@ export async function startdb() {
     await safeCreateIndex(query.users, { key: 1 }, { unique: true, partialFilterExpression: { key: { $exists: true } } });
     await safeCreateIndex(query.sessions, { expires_at: 1 }, { expireAfterSeconds: 0 });
     await safeCreateIndex(query.oauth_states, { created_at: 1 }, { expireAfterSeconds: 600 });
+    await query.index.createIndex({ keyid: 1, uploaddate: -1 }).catch(e => console.error("index keyid_1_uploaddate_-1 failed (non-fatal):", e?.message || e));
     // Migrate legacy "keys" collection → "users" (idempotent, best-effort)
     try {
         const oldKeys = await legacyKeysCol.find({}).toArray();
@@ -276,7 +278,8 @@ export const whoami = async (c: any): Promise<number[]> => {
     try {
         if (!query) return []; // DB not ready yet
         const requireUser = await getRequireUser();
-        const user = await requireUser(c);
+        // requireUser reads headers from a reqx; given the bare Hono context it would only see the cookie.
+        const user = await requireUser(createCompatReqx(c));
         if (user?.juush_user_id != null) return [user.juush_user_id];
     } catch (_) {}
     return [];
