@@ -10,6 +10,8 @@ import { getVolumeId } from "./volume.js";
 import { startUploadWorkflow } from "./temporal/client.js";
 import { bodySizeMismatch, createBodyTrimmer, parseHeadersFromUpload, type BodyTrimmer } from "./multipart.js";
 import { guessFileExtension } from "./filetype.js";
+import { kickSearchSync } from "./search.js";
+import { withSearchTouch } from "./searchQuery.js";
 
 //Retreives a database client and randomized url that has not been used before
 const getURL = async function(){
@@ -399,8 +401,10 @@ export default async function(server, reqx){
         await returnPromise.promise;
         if(!customURL) return error("no url to give ??? (probably internal error");
         await insertDone?.catch(() => {});
-        await U.query.index.updateOne({_id: url}, {$set: {volumeId, storedAt: new Date()}})
+        // Also queues the upload for search; an aborted upload never gets here.
+        await U.query.index.updateOne({_id: url}, withSearchTouch({$set: {volumeId, storedAt: new Date()}}))
             .catch(e => serverLog(`volumeId write failed for ${url}: ${(e as Error).message}`));
+        kickSearchSync();
 
         //Try to guess a file extension (for posting to reddit and stuff)
         let fileExtension = guessFileExtension(headers.filename);

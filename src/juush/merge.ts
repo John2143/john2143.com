@@ -4,6 +4,7 @@
  * Pure functions (no Hono context, no auth). Auth is handled by route wrappers.
  */
 import { serverLog } from "../logger.js";
+import { withSearchTouch } from "./searchQuery.js";
 
 // Fields users can choose between target/source
 const CHOICE_FIELDS = ["display_name", "username", "key", "autohide", "customURL", "primary_provider"];
@@ -167,7 +168,7 @@ export async function handleMergeApply(
         && source.juush_user_id !== target.juush_user_id) {
         const idxResult = await indexCol.updateMany(
             { keyid: source.juush_user_id },
-            { $set: { keyid: target.juush_user_id } },
+            withSearchTouch({ $set: { keyid: target.juush_user_id } }),
         );
         serverLog(`Merge index migration: ${idxResult.modifiedCount} entries moved from ${source.juush_user_id} to ${target.juush_user_id}`);
     }

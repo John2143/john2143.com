@@ -353,6 +353,14 @@
     background:#5865f2; color:white; display:block; width:100%; padding:8px 16px;
     border:none; border-radius:6px; cursor:pointer; text-decoration:none; text-align:center; font-size:0.85rem;
 }
+.search-suggest{position:absolute;left:0;top:100%;z-index:1000;min-width:340px;max-width:60vw;margin:0;padding:0;list-style:none;background:#fff;border:1px solid #ccc;box-shadow:0 6px 12px rgba(0,0,0,.175)}
+.search-suggest li{display:flex;justify-content:space-between;gap:12px;padding:6px 10px;cursor:pointer;white-space:nowrap}
+.search-suggest li.active{background:#337ab7;color:#fff}
+.sg-name{overflow:hidden;text-overflow:ellipsis}
+.sg-hit{font-weight:bold;text-decoration:underline}
+.sg-owner{opacity:.75;flex-shrink:0}
+.search-only{display:block;margin:6px 0 0;font-weight:normal}
+.search-head{padding:10px 40px 0}
     </style>
 </head>
 <body>
@@ -406,11 +414,35 @@
                     </div>
                     <div class="list-group-item">
                         <div class="btn-group">
-                            <button class="btn btn-primary" @click="prevPage" :class="{dank: memify}" :disabled="page <= 0">Previous</button>
-                            <button class="btn btn-primary" @click="nextPage" :class="{dank: memify}" :disabled="uploads.length < 25">Next</button>
+                            <button class="btn btn-primary" @click="prevPage" :class="{dank: memify}" :disabled="(search.active ? search.page : page) <= 0">Previous</button>
+                            <button class="btn btn-primary" @click="nextPage" :class="{dank: memify}" :disabled="search.active ? !search.hasMore : uploads.length < 25">Next</button>
                         </div>
                     </div>
                 </ul>
+
+                <!-- Search (logged-in users only) -->
+                <template x-if="authUser">
+                    <ul class="list-group full-width" @click.outside="search.open = false">
+                        <div class="list-group-item list-group-item-info">Search</div>
+                        <div class="list-group-item" style="position:relative">
+                            <input id="juush-search" type="search" class="form-control" placeholder="Search filenames" autocomplete="off" maxlength="100"
+                                   role="combobox" aria-autocomplete="list" aria-controls="juush-search-list" :aria-expanded="search.open"
+                                   :aria-activedescendant="search.hi >= 0 ? 'juush-sg-' + search.hi : null"
+                                   x-model="search.q" @input="onSearchInput()" @keydown="onSearchKey($event)" @focus="search.open = search.suggestions.length > 0">
+                            <ul id="juush-search-list" class="search-suggest" role="listbox" x-show="search.open">
+                                <template x-for="(s, i) in search.suggestions" :key="s._id">
+                                    <li role="option" :id="'juush-sg-' + i" :aria-selected="i === search.hi" :class="{active: i === search.hi}"
+                                        @mousedown.prevent="pickSuggestion(s)" @mouseenter="search.hi = i">
+                                        <span class="sg-name"><template x-for="part in highlightParts(s.filename, s.matched)"><span :class="{'sg-hit': part.hit}" x-text="part.text"></span></template></span>
+                                        <span class="sg-owner" x-text="ownerLabel(s.owner)"></span>
+                                    </li>
+                                </template>
+                            </ul>
+                            <label class="search-only"><input type="checkbox" x-model="search.only" @change="if (search.active) runSearch(0)"> Only <span x-text="selected?.name"></span></label>
+                            <div class="red" x-show="search.error" x-text="search.error"></div>
+                        </div>
+                    </ul>
+                </template>
 
                 <!-- User Info -->
                 <template x-if="uinfo">
@@ -504,6 +536,7 @@
 
         <!-- Upload Grid -->
         <div class="col-xs-10">
+            <div class="search-head" x-show="search.active">Results for "<b x-text="search.shownQ"></b>"<span x-show="search.only"> in <span x-text="selected?.name"></span></span> · <a href="#" @click.prevent="clearSearch()">Clear</a><span x-show="!search.busy && uploads.length === 0"> · No matches.</span></div>
             <div class="row">
                 <template x-for="pic in uploads" :key="pic._id">
                     <div class="col-lg-3 col-sm-12" style="padding:40px;" :class="{hiddenUpload: pic.modifiers?.hidden, 'video-card': pic.type === 'video', 'other-card': pic.type !== 'image' && pic.type !== 'video' && pic.type !== 'deleted'}">
@@ -519,6 +552,7 @@
                             </center>
                         </a>
                         <div class="card-block">
+                            <template x-if="pic.owner"><div><span class="label" :class="pic.owner.id === whoami ? 'label-success' : 'label-primary'" x-text="ownerLabel(pic.owner)"></span></div></template>
                             <span x-text="pic.filenameShort"></span><br>
                             <a :href="'/f/' + pic._id + '/dl'">
                                 <i class="fa fa-fw fa-arrow-down"></i> <span x-text="pic.downloads"></span><br>
@@ -537,7 +571,7 @@
                             <i class="fa fa-fw fa-file-code-o"></i> <span x-text="pic.mimetype"></span><br>
 
                             <!-- Upload actions -->
-                            <template x-if="authUser && whoami == selected?._id && pic.type !== 'deleted'">
+                            <template x-if="canEdit(pic) && pic.type !== 'deleted'">
                                 <span>
                                     <!-- Delete -->
                                     <span x-show="!pic.deleting">
@@ -620,6 +654,10 @@ function app() {
         uinfo: null,
         _listSeq: 0,
         adminShowHidden: false,
+        search: { q: '', only: false, active: false, shownQ: '', page: 0, hasMore: false, busy: false, error: '', suggestions: [], open: false, hi: -1 },
+        _suggestSeq: 0,
+        _suggestTimer: null,
+        _suggestAbort: null,
         memify: false,
         gameTimeRemaining: 30,
         gameStartedAt: 0,
@@ -1037,16 +1075,20 @@ function app() {
             this.selected = this.users.find(u => u._id == this.selectedId) || null;
             if (!this.selected) return;
             localStorage.setItem('juush_selected_user', this.selected._id);
+            if (this.search.active && this.search.only) { this.updateInfo(); this.runSearch(0); return; }
+            if (this.search.active) this.resetSearch();
             this.page = 0;
             this.updateUserpage();
             this.updateInfo();
         },
 
         prevPage() {
+            if (this.search.active) { if (this.search.page > 0) this.runSearch(this.search.page - 1); return; }
             if (this.page > 0) { this.page--; this.updateUserpage(); }
         },
 
         nextPage() {
+            if (this.search.active) { this.runSearch(this.search.page + 1); return; }
             this.page++;
             this.updateUserpage();
         },
@@ -1131,6 +1173,143 @@ function app() {
 
         toggleHidden() {
             this.adminShowHidden = !this.adminShowHidden;
+            if (!this.search.active) this.updateUserpage();
+        },
+
+        ownerLabel(o) {
+            if (o.id == null) return 'unknown';
+            if (o.id === this.whoami) return (o.name || 'you') + ' (you)';
+            return o.name || 'unknown #' + o.id;
+        },
+
+        canEdit(pic) {
+            return !!this.authUser && this.whoami != null && this.whoami == (pic.owner ? pic.owner.id : this.selected?._id);
+        },
+
+        // Splits text into runs, marking case-insensitive occurrences of the matched tokens.
+        highlightParts(text, matched) {
+            text = text || '';
+            const hit = new Array(text.length).fill(false);
+            const lower = text.toLowerCase();
+            for (const m of matched || []) {
+                const t = String(m).toLowerCase();
+                if (!t) continue;
+                for (let i = lower.indexOf(t); i !== -1; i = lower.indexOf(t, i + t.length)) hit.fill(true, i, i + t.length);
+            }
+            const parts = [];
+            for (let i = 0; i < text.length; i++) {
+                const last = parts[parts.length - 1];
+                if (last && last.hit === hit[i]) last.text += text[i];
+                else parts.push({ text: text[i], hit: hit[i] });
+            }
+            return parts.length ? parts : [{ text, hit: false }];
+        },
+
+        searchQueryString(q, page) {
+            const params = new URLSearchParams({ q });
+            if (page !== undefined) params.set('page', page);
+            if (this.search.only && this.selected) params.set('owner', this.selected._id);
+            return params.toString();
+        },
+
+        onSearchInput() {
+            clearTimeout(this._suggestTimer);
+            if (this.search.q.trim().length < 2) {
+                this.search.suggestions = [];
+                this.search.open = false;
+                return;
+            }
+            this._suggestTimer = setTimeout(() => this.loadSuggestions(), 150);
+        },
+
+        async loadSuggestions() {
+            if (this._suggestAbort) this._suggestAbort.abort();
+            const abort = this._suggestAbort = new AbortController();
+            const seq = ++this._suggestSeq;
+            try {
+                const res = await fetch('/juush/search/suggest?' + this.searchQueryString(this.search.q.trim()), { signal: abort.signal });
+                if (seq !== this._suggestSeq) return;
+                if (!res.ok) throw new Error(res.statusText);
+                const data = await res.json();
+                if (seq !== this._suggestSeq) return;
+                this.search.suggestions = data.suggestions;
+                this.search.hi = -1;
+                this.search.open = this.search.suggestions.length > 0;
+            } catch (e) {
+                if (seq !== this._suggestSeq) return;
+                this.search.suggestions = [];
+                this.search.open = false;
+            }
+        },
+
+        cancelSuggestions() {
+            clearTimeout(this._suggestTimer);
+            if (this._suggestAbort) this._suggestAbort.abort();
+            this._suggestSeq++;
+            this.search.open = false;
+        },
+
+        onSearchKey(e) {
+            const n = this.search.suggestions.length;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (!n) return;
+                this.search.open = true;
+                const step = e.key === 'ArrowDown' ? 1 : -1;
+                this.search.hi = this.search.hi < 0 && step < 0 ? n - 1 : (this.search.hi + step + n) % n;
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (this.search.open && this.search.hi >= 0) this.pickSuggestion(this.search.suggestions[this.search.hi]);
+                else this.runSearch(0);
+            } else if (e.key === 'Escape') {
+                this.search.open = false;
+            }
+        },
+
+        pickSuggestion(s) {
+            this.search.q = s.filename;
+            this.runSearch(0);
+        },
+
+        async runSearch(page) {
+            const q = this.search.q.trim();
+            if (!q) { this.clearSearch(); return; }
+            this.cancelSuggestions();
+            const seq = ++this._listSeq;
+            this.search.busy = true;
+            this.search.error = '';
+            try {
+                const res = await fetch('/juush/search?' + this.searchQueryString(q, page));
+                if (seq !== this._listSeq) return;
+                if (!res.ok) {
+                    const msg = res.status === 401 ? 'Log in to search' : ((await res.json().catch(() => ({}))).error || 'Search failed');
+                    if (seq !== this._listSeq) return;
+                    this.search.error = msg;
+                    this.search.busy = false;
+                    return;
+                }
+                const data = await res.json();
+                if (seq !== this._listSeq) return;
+                this.uploads = data.results.map(ul => this.processUpload(ul));
+                this.search.active = true;
+                this.search.shownQ = data.q;
+                this.search.page = data.page;
+                this.search.hasMore = data.hasMore;
+                this.search.busy = false;
+            } catch (e) {
+                if (seq !== this._listSeq) return;
+                this.search.error = 'Search failed';
+                this.search.busy = false;
+            }
+        },
+
+        resetSearch() {
+            this.cancelSuggestions();
+            this.search = { q: '', only: this.search.only, active: false, shownQ: '', page: 0, hasMore: false, busy: false, error: '', suggestions: [], open: false, hi: -1 };
+        },
+
+        clearSearch() {
+            this.resetSearch();
             this.updateUserpage();
         },
 

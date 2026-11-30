@@ -15,6 +15,7 @@ import { isWorkerRunning, startMainWorker, startIngestWorker, stopWorkers } from
 import { connectTemporal } from "./juush/temporal/client.js";
 import { getVolumeId, ingestTaskQueue } from "./juush/volume.js";
 import { flushVolume, startDeleteReconciler, startIngestReconciler } from "./juush/pipeline.js";
+import { startSearchSync } from "./juush/search.js";
 const RUN_MODE = (process.env.RUN_MODE || "server") as "server" | "worker";
 
 let shuttingDown = false;
@@ -176,6 +177,8 @@ if (serverConst.dbstring) {
     juushAPI.get("/isadmin", async (c) => requireDb(c) || juush.handleIsAdmin(c));
     juushAPI.post("/usersetting/:id/:setting/:value", async (c) => requireDb(c) || juush.handleUserSetting(c));
     juushAPI.get("/mykey", async (c) => requireDb(c) || juush.handleMyKey(c));
+    juushAPI.get("/search/suggest", async (c) => requireDb(c) || juush.handleSuggest(c));
+    juushAPI.get("/search", async (c) => requireDb(c) || juush.handleSearch(c));
     // Admin merge panel routes
     juushAPI.get("/merge/search", async (c) => {
         const auth = requireDb(c) || await requireMergeAdmin(c);
@@ -235,6 +238,7 @@ if (serverConst.dbstring) {
         startIngestWorker(volumeId).catch(e => serverLog("ingest worker loop crashed", e));
         startIngestReconciler(volumeId);
         startDeleteReconciler();
+        startSearchSync();
     }).catch((e: unknown) => {
         serverLog("Failed to start juush DB", e);
     });

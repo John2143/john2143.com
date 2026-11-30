@@ -19,3 +19,7 @@ export const POCKETID_ADMIN_GROUP = process.env.POCKETID_ADMIN_GROUP || "admin";
 export const DISCORD_CLIENT_ID = process.env.DISCORD_CLIENT_ID || "";
 export const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET || "";
 export const DISCORD_ADMIN_IDS = process.env.DISCORD_ADMIN_IDS || "";
+
+// Filename search; off unless both are set.
+export const TYPESENSE_URL = (process.env.TYPESENSE_URL || "").replace(/\/+$/, "");
+export const TYPESENSE_API_KEY = process.env.TYPESENSE_API_KEY || "";
