@@ -418,6 +418,14 @@
                             <button class="btn btn-primary" @click="nextPage" :class="{dank: memify}" :disabled="search.active ? !search.hasMore : uploads.length < 25">Next</button>
                         </div>
                     </div>
+                    <div class="list-group-item">
+                        <div class="input-group">
+                            <input type="date" class="form-control" x-model="jumpDate" :class="{dank: memify}" @keydown.enter="jumpToDate()" aria-label="Jump to date">
+                            <span class="input-group-btn">
+                                <button class="btn btn-primary" type="button" @click="jumpToDate()" :disabled="!jumpDate || jumpBusy" :class="{dank: memify}" title="Jump to date">Jump</button>
+                            </span>
+                        </div>
+                    </div>
                 </ul>
 
                 <!-- Search (logged-in users only) -->
@@ -650,6 +658,9 @@ function app() {
         selected: null,
         whoami: undefined,
         page: 0,
+        jumpDate: '',
+        jumpBusy: false,
+        _jumpSeq: 0,
         uploads: [],
         uinfo: null,
         _listSeq: 0,
@@ -1091,6 +1102,36 @@ function app() {
             if (this.search.active) { this.runSearch(this.search.page + 1); return; }
             this.page++;
             this.updateUserpage();
+        },
+
+        async jumpToDate() {
+            if (!this.jumpDate || !this.selected) return;
+            const parts = this.jumpDate.split('-').map(Number);
+            if (parts.length !== 3 || parts.some(p => !Number.isSafeInteger(p))) return;
+            const [y, m, d] = parts;
+            // Next local midnight: counts uploads strictly newer than the chosen day.
+            const nextDay = new Date(y, m - 1, d + 1);
+            if (Number.isNaN(nextDay.getTime())) return;
+            const id = this.selected._id;
+            const params = new URLSearchParams({ date: nextDay.toISOString() });
+            if (this.whoami === id || this.adminShowHidden) params.set('hidden', 'true');
+            const seq = ++this._jumpSeq;
+            this.jumpBusy = true;
+            try {
+                const res = await fetch(`/juush/uploadpage/${id}?${params}`);
+                if (seq !== this._jumpSeq || this.selected?._id !== id) return;
+                if (!res.ok) return;
+                const data = await res.json();
+                if (seq !== this._jumpSeq || this.selected?._id !== id) return;
+                if (!Number.isSafeInteger(data.page) || data.page < 0) return;
+                if (this.search.active) this.resetSearch();
+                this.page = data.page;
+                await this.updateUserpage();
+            } catch(e) {
+                console.error('Failed to jump to date', e);
+            } finally {
+                if (seq === this._jumpSeq) this.jumpBusy = false;
+            }
         },
 
         async updateUserpage() {

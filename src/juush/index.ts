@@ -103,31 +103,49 @@ export async function handleUsers(c: Context) {
     return c.json(users.map(u => ({ _id: u.juush_user_id, name: u.display_name })));
 }
 
+const UPLOADS_PER_PAGE = 25;
+
+// Filter for a user's gallery, honouring the caller's right to see hidden uploads.
+// Returns null when hidden uploads were requested without permission.
+async function uploadsFilter(c: Context, userid: number) {
+    if (c.req.query("hidden")) {
+        const userlist = await whoami(c);
+        const isUserAdmin = await isAdminCompat(c);
+        if (!userlist.includes(userid) && !isUserAdmin) return null;
+        return { keyid: userid };
+    }
+    return { keyid: userid, "modifiers.hidden": { $exists: false } };
+}
+
 // /juush/uploads/:userid/:page?
 export async function handleUploads(c: Context) {
     const userid = Number(c.req.param("userid"));
     const page = Number(c.req.param("page") || 0);
-    const perPage = 25;
     if (!Number.isSafeInteger(userid) || !Number.isSafeInteger(page) || page < 0) return c.text("Bad request", 400);
 
-    const queryObj: any = { keyid: userid };
-
-    // Hidden uploads check
-    if (c.req.query("hidden")) {
-        const userlist = await whoami(c);
-        const isUserAdmin = await isAdminCompat(c);
-        if (!userlist.includes(userid) && !isUserAdmin) {
-            return c.text("You cannot see hidden uploads for this user", 403);
-        }
-    } else {
-        queryObj["modifiers.hidden"] = { $exists: false };
-    }
+    const queryObj = await uploadsFilter(c, userid);
+    if (!queryObj) return c.text("You cannot see hidden uploads for this user", 403);
 
     const results = await query.index.find(queryObj, {
         projection: { filename: 1, mimetype: 1, downloads: 1, uploaddate: 1, modifiers: 1, preview: 1, cdn: 1, thumb: 1, artifacts: 1 },
-    }).sort({ uploaddate: -1 }).skip(page * perPage).limit(perPage).toArray();
+    }).sort({ uploaddate: -1 }).skip(page * UPLOADS_PER_PAGE).limit(UPLOADS_PER_PAGE).toArray();
 
     return c.json(results.map(galleryEntry));
+}
+
+// /juush/uploadpage/:userid?date=<ISO date>
+// Page containing the newest upload at or before the given date.
+export async function handleUploadPage(c: Context) {
+    const userid = Number(c.req.param("userid"));
+    if (!Number.isSafeInteger(userid)) return c.text("Bad request", 400);
+    const date = new Date(c.req.query("date") || "");
+    if (Number.isNaN(date.getTime())) return c.text("Bad request", 400);
+
+    const queryObj = await uploadsFilter(c, userid);
+    if (!queryObj) return c.text("You cannot see hidden uploads for this user", 403);
+
+    const newer = await query.index.countDocuments({ ...queryObj, uploaddate: { $gte: date } });
+    return c.json({ page: Math.floor(newer / UPLOADS_PER_PAGE) });
 }
 
 // Only the flags the gallery needs leave the server; the CDN URLs and the
