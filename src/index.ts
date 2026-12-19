@@ -172,6 +172,7 @@ if (serverConst.dbstring) {
     juushAPI.get("/whoami", async (c) => requireDb(c) || juush.handleWhoami(c));
     juushAPI.get("/users", async (c) => requireDb(c) || juush.handleUsers(c));
     juushAPI.get("/uploads/:userid/:page?", async (c) => requireDb(c) || juush.handleUploads(c));
+    juushAPI.get("/uploadpage/:userid", async (c) => requireDb(c) || juush.handleUploadPage(c));
     juushAPI.get("/userinfo/:id", async (c) => requireDb(c) || juush.handleUserInfo(c));
     juushAPI.post("/deluser/:id", async (c) => requireDb(c) || juush.handleDelUser(c));
     juushAPI.get("/isadmin", async (c) => requireDb(c) || juush.handleIsAdmin(c));
