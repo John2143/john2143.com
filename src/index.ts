@@ -1,5 +1,6 @@
 // Hono-based server for 2143.me
 import { Hono } from "hono";
+import { trace } from "@opentelemetry/api";
 import type { Context } from "hono";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -61,6 +62,17 @@ let favicon: Buffer;
 fs.readFile("favicon.ico").then(dat => favicon = dat);
 
 const app = new Hono();
+
+// Name the HTTP span after the matched route once routing has run.
+app.use("*", async (c, next) => {
+    await next();
+    const s = trace.getActiveSpan();
+    const r = c.req.routePath;
+    if (s && r) {
+        s.setAttribute("http.route", r);
+        s.updateName(`${c.req.method} ${r}`);
+    }
+});
 
 // Health check — no logging (mounted before logger)
 app.get("/health", (c) => c.text("OK"));
