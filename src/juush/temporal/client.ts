@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
+import { OpenTelemetryWorkflowClientInterceptor } from "@temporalio/interceptors-opentelemetry";
 import { getTemporalTlsConfig } from "./tls.js";
 import * as U from "../util.js";
 import type { UploadInput } from "./workflows.js";
@@ -15,7 +16,11 @@ export async function connectTemporal(): Promise<void> {
     for (;;) {
         try {
             const connection = await Connection.connect({ address, tls: await getTemporalTlsConfig() });
-            client = new Client({ connection, namespace: "john2143-com" });
+            client = new Client({
+                connection,
+                namespace: "john2143-com",
+                interceptors: { workflow: [new OpenTelemetryWorkflowClientInterceptor()] },
+            });
             console.log(`Temporal: connected to ${address}`);
             return;
         } catch (e) {

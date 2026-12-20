@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { NativeConnection, Runtime, Worker } from "@temporalio/worker";
+import { OpenTelemetryActivityInboundInterceptor } from "@temporalio/interceptors-opentelemetry";
 import { getTemporalTlsConfig } from "./tls.js";
 import { ingestTaskQueue } from "../volume.js";
 import * as activities from "./activities.js";
@@ -66,6 +67,7 @@ export async function startMainWorker(): Promise<void> {
         activities,
         maxConcurrentActivityTaskExecutions: 2,
         shutdownGraceTime: "15s",
+        interceptors: { activity: [(ctx) => ({ inbound: new OpenTelemetryActivityInboundInterceptor(ctx) })] },
         workerDeploymentOptions: {
             version: { buildId, deploymentName },
             useWorkerVersioning: true,
@@ -85,6 +87,7 @@ export async function startIngestWorker(volumeId: string): Promise<void> {
         activities: ingestActivities,
         maxConcurrentActivityTaskExecutions: 2,
         shutdownGraceTime: "15s",
+        interceptors: { activity: [(ctx) => ({ inbound: new OpenTelemetryActivityInboundInterceptor(ctx) })] },
     }));
 }
 

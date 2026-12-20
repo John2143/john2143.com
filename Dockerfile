@@ -20,4 +20,4 @@ COPY ./pages/ ./pages/
 COPY ./favicon.ico .
 COPY --from=builder /app/node_modules /app/node_modules
 COPY --from=builder /app/c /app/c
-CMD ["/app/c/index.js"]
+CMD ["--import", "/app/c/telemetry.js", "/app/c/index.js"]
