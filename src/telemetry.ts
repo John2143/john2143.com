@@ -6,7 +6,12 @@ import { HttpInstrumentation } from "@opentelemetry/instrumentation-http";
 import { MongoDBInstrumentation } from "@opentelemetry/instrumentation-mongodb";
 
 if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
-    register("@opentelemetry/instrumentation/hook.mjs", import.meta.url);
+    // Wrap only what the instrumentations below patch. A wrapped module's exports are
+    // copies that stop updating ~60ms after import, so wrapping our own code freezes
+    // `export let` bindings such as util.ts `query` at undefined.
+    register("@opentelemetry/instrumentation/hook.mjs", import.meta.url, {
+        data: { include: ["http", "https", "mongodb"] },
+    });
     const sdk = new NodeSDK({
         traceExporter: new OTLPTraceExporter(),
         instrumentations: [
