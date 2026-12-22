@@ -73,13 +73,21 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     environment: ${{ !contains(github.event.head_commit.message, '[direct-prod]') && 'production' || '' }}
+    permissions:
+      id-token: write # Forgejo accepts this job's OIDC token instead of a deploy key
     env:
       NEW_TAG: ${{ needs.build.outputs.image_tag }}
     steps:
-    - uses: actions/checkout@v4
-      with:
-        repository: 2143-Labs/argo
-        ssh-key: ${{ secrets.DEPLOY_KEY_ARGO }}
+    - name: Check out argo from Forgejo
+      env:
+        # Authorized Integration "john2143.com" (argo scripts/forgejo-ci-integrations.sh). Not a secret.
+        AUDIENCE: "u:35:e8fe872c-9492-41eb-91c2-fccfc023187e"
+      run: |
+        set -euo pipefail
+        git clone -q https://git.2143.me/2143-Labs/argo.git .
+        jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -er .value)
+        echo "::add-mask::$jwt"
+        git config http.https://git.2143.me/.extraheader "Authorization: Bearer $jwt"
 
     - name: Update image tags + build IDs in Argo manifests
       run: |
