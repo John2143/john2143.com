@@ -99,27 +99,3 @@ jobs:
         git config user.name "github-actions[bot]"
         git config user.email "github-actions[bot]@users.noreply.github.com"
         git diff --quiet && echo "No changes" || (git commit -am "bump john2143.com images to ${{ env.NEW_TAG }}" && git push)
-
-  # Temporary: proves Forgejo refuses a pull-request token. Remove once green.
-  oidc-negative:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-    steps:
-    - name: A pull request token must be refused by Forgejo
-      env:
-        # Same Authorized Integration "john2143.com" as update-argo.
-        AUDIENCE: "u:35:e8fe872c-9492-41eb-91c2-fccfc023187e"
-      run: |
-        set -euo pipefail
-        jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -er .value)
-        echo "::add-mask::$jwt"
-        code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $jwt" \
-          "https://git.2143.me/2143-Labs/argo.git/info/refs?service=git-receive-pack")
-        echo "git-receive-pack info/refs with a pull-request token: HTTP $code"
-        if [ "$code" = 403 ]; then
-          echo "403 is CrowdSec banning this runner's address, not a refusal by the rules: re-run the job" >&2
-          exit 1
-        fi
-        [ "$code" = 401 ]
