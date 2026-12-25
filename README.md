@@ -42,23 +42,18 @@ juush. Access /nuser/<name> to create users and obtain their upload key.
 
 ## Deploying
 
-Every push to `master`, including a PR merge, builds both images on the self-hosted runner and
-then runs `update-prod` and `update-argo`. Those two jobs bump the image tags in
-`2143-Labs/2143-k8s` (`overlays/prod`) and `2143-Labs/argo` (`workloads/imageserver`,
-`workloads/john2143-worker`, including `unsafeCustomBuildID`). Both sit in the GitHub
-`production` environment, so they wait for a manual approval before anything reaches a cluster.
+The repo lives on [git.2143.me](https://git.2143.me/John2143/john2143.com); GitHub is a mirror.
+Pull requests and pushes to `master` only build the two images. Nothing is deployed from `master`.
 
-For a change that should not deploy, such as docs or a maintenance manifest: merge it, then
-cancel the `master` run instead of approving:
+To deploy, push `master` to the protected branch `production`:
 
 ```bash
-gh run list -R John2143/john2143.com --branch master --event push --limit 1 --json databaseId
-gh run cancel <id> -R John2143/john2143.com
+git fetch origin && git push origin origin/master:production
 ```
 
-Squash merges are disabled on this repository, so `gh pr merge --merge` (or the button's
-default) is required. A commit message containing `[direct-prod]` skips the `production`
-approval and deploys immediately - never use it for a change you have not rolled out yet.
+That builds and pushes both images to `git.2143.me/2143-labs/` (tag `1000 + run number`), then bumps
+`2143-Labs/argo` (`workloads/imageserver` and `workloads/john2143-worker`, including
+`unsafeCustomBuildID`), and Argo CD rolls them out. To roll back, revert the bump commit in argo.
 
 ## Sharex Settings
  1. Go to destination settings
