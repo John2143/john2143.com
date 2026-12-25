@@ -1,0 +1,90 @@
+name: server
+
+# master and pull requests only build. A push to `production` builds, publishes and deploys:
+#   git push origin origin/master:production
+on:
+  push:
+    branches: [ "master", "production" ]
+  pull_request:
+    branches: [ "master" ]
+
+concurrency:
+  group: "john2143-com-${{ github.ref }}"
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Forgejo's registry, not zot: the cloud cluster pulls this image too and cannot reach zot.
+  image: git.2143.me/2143-labs/john2143.com
+
+jobs:
+  build:
+    # Fork-PR guard: the self-hosted runner would otherwise execute fork code on a public repo.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, nixos]
+    timeout-minutes: 60
+    enable-openid-connect: true
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # GitHub's run numbers reached 254; Forgejo's start at 1 again.
+      - name: Choose the image tag
+        id: meta
+        run: echo "tag=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      - name: Build server
+        run: docker build -t "$image:${{ steps.meta.outputs.tag }}" .
+
+      - name: Build worker
+        run: docker build -f Dockerfile.worker -t "$image-worker:${{ steps.meta.outputs.tag }}" .
+
+      # The job's own short-lived token is the registry password. Every job here runs as the same
+      # user, so the login goes into a job-private DOCKER_CONFIG, which the last step removes.
+      - name: Log in to git.2143.me
+        if: github.event_name == 'push' && github.ref == 'refs/heads/production'
+        env:
+          # Authorized Integration "john2143.com-pkg" (argo scripts/forgejo-ci-integrations.sh). Not a secret.
+          AUDIENCE: "u:35:bcfcf3d7-c51e-4bfa-a88f-6723e674240d"
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"; mkdir -p "$DOCKER_CONFIG"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -er .value)
+          echo "::add-mask::$jwt"
+          docker login git.2143.me -u argo-ci --password-stdin <<<"$jwt"
+
+      - name: Push both images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/production'
+        run: |
+          set -euo pipefail
+          docker push "$image:${{ steps.meta.outputs.tag }}"
+          docker push "$image-worker:${{ steps.meta.outputs.tag }}"
+
+      - name: Remove the registry login
+        if: always()
+        run: '[ -z "${DOCKER_CONFIG:-}" ] || rm -rf "$DOCKER_CONFIG"'
+
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/production'
+    runs-on: [self-hosted, nixos]
+    timeout-minutes: 15
+    enable-openid-connect: true
+    steps:
+      - name: Point argo at the new images
+        env:
+          # Authorized Integration "john2143.com-fj" (argo scripts/forgejo-ci-integrations.sh). Not a secret.
+          AUDIENCE: "u:35:0a965133-4004-4080-a3b5-1331b763e82b"
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+          git clone -q https://git.2143.me/2143-Labs/argo.git "$dir"
+          worker="$dir/workloads/john2143-worker/workerdeployment.yaml"
+          # The worker's Temporal build id must change with its image.
+          [ "$(grep -c 'unsafeCustomBuildID: "' "$worker")" = 1 ] || { echo "expected one unsafeCustomBuildID" >&2; exit 1; }
+          sed -i "s|\(unsafeCustomBuildID: \"\)[^\"]*|\1$TAG|" "$worker"
+          "$dir/scripts/ci-bump.sh" "bump john2143.com images to $TAG" \
+            image workloads/imageserver/deployment.yaml 'john2143\.com' "$image:$TAG" \
+            image workloads/john2143-worker/workerdeployment.yaml 'john2143\.com-worker' "$image-worker:$TAG"

@@ -28,7 +28,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: stamp-legacy-deletes
-          image: ghcr.io/john2143/john2143.com-worker:__TAG__
+          image: git.2143.me/2143-labs/john2143.com-worker:__TAG__
           imagePullPolicy: IfNotPresent
           command: ["node", "/app/c/maintenance/stamp-legacy-deletes.js"]
           env:

@@ -30,7 +30,7 @@ spec:
           persistentVolumeClaim: {claimName: files-pvc}
       containers:
         - name: seaweed-repair
-          image: ghcr.io/john2143/john2143.com:__TAG__
+          image: git.2143.me/2143-labs/john2143.com:__TAG__
           imagePullPolicy: Always
           command: ["node", "--max-old-space-size=512", "/app/c/maintenance/seaweed-repair.js"]
           volumeMounts:
